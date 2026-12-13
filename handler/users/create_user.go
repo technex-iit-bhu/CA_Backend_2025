@@ -3,76 +3,217 @@ package user
 import (
 	"CA_Portal_backend/database"
 	"CA_Portal_backend/models"
+	"CA_Portal_backend/services"
 	"CA_Portal_backend/utils"
 	"context"
-	"log"
-	"time"
+	"encoding/json"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
+type registerRequest struct {
+	Name           string          `json:"name"`
+	Username       string          `json:"username"`
+	Email          string          `json:"email"`
+	Password       string          `json:"password"`
+	PhoneNumber    string          `json:"phoneNumber"`
+	Phone          string          `json:"phone"`
+	WhatsappNumber string          `json:"whatsappNumber"`
+	Whatsapp       string          `json:"whatsapp"`
+	Institute      string          `json:"institute"`
+	Branch         string          `json:"branch"`
+	Year           json.RawMessage `json:"year"`
+	City           string          `json:"city"`
+	PostalCode     string          `json:"postal_code"`
+	Postal         string          `json:"postal"`
+	PinCode        string          `json:"pin_code"`
+	Pin            string          `json:"pin"`
+	WhyChooseYou   string          `json:"why_choose_you"`
+	WhyChooseCamel string          `json:"whyChooseYou"`
+	WereCA         *bool           `json:"were_ca"`
+	WereCACamel    *bool           `json:"wereCA"`
+	ReferralCode   string          `json:"referral_code"`
+	ReferralCamel  string          `json:"referralCode"`
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func parseFlexibleYear(raw json.RawMessage) int {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0
+	}
+	var asInt int
+	if err := json.Unmarshal(raw, &asInt); err == nil {
+		return asInt
+	}
+	var asStr string
+	if err := json.Unmarshal(raw, &asStr); err == nil {
+		if parsed, convErr := strconv.Atoi(strings.TrimSpace(asStr)); convErr == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
 func CreateUser(c *fiber.Ctx) error {
-	user := new(models.User)
-	if err := c.BodyParser(user); err != nil {
+	req := new(registerRequest)
+	if err := c.BodyParser(req); err != nil {
 		return c.Status(400).JSON(fiber.Map{
 			"error":   err.Error(),
 			"message": "Failed to parse JSON Body",
 		})
 	}
-	user.Username = strings.TrimSpace(strings.ToLower(user.Username))
+
+	username := strings.TrimSpace(strings.ToLower(req.Username))
+	email := strings.TrimSpace(strings.ToLower(req.Email))
+	name := strings.TrimSpace(req.Name)
+	phone := firstNonEmpty(req.PhoneNumber, req.Phone)
+	whatsapp := firstNonEmpty(req.WhatsappNumber, req.Whatsapp, phone)
+	institute := strings.TrimSpace(req.Institute)
+	postal := firstNonEmpty(req.PostalCode, req.Postal)
+	pin := firstNonEmpty(req.PinCode, req.Pin)
+	whyChooseYou := firstNonEmpty(req.WhyChooseYou, req.WhyChooseCamel)
+	incomingReferral := firstNonEmpty(req.ReferralCode, req.ReferralCamel)
+
+	wereCA := false
+	if req.WereCA != nil {
+		wereCA = *req.WereCA
+	} else if req.WereCACamel != nil {
+		wereCA = *req.WereCACamel
+	}
+
+	if name == "" || username == "" || email == "" || phone == "" || institute == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"message": "Name, username, email, phone, and institute are required.",
+		})
+	}
+
+	if !utils.IsSafe(req.Password) {
+		return c.Status(400).JSON(fiber.Map{
+			"error":   "Password is not safe!!",
+			"message": "Password must contain at least 8 characters, 1 uppercase & 1 lowercase letter, 1 number and 1 special character",
+		})
+	}
+
 	ctx := context.Background()
 	db, err := database.Connect()
-
 	if err != nil {
-		log.Fatal(err.Error())
 		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
 
 	collection := db.Collection("users")
 
-	user.CreatedAt = time.Now()
-	user.UpdatedAt = time.Now()
-	user.CA_ID = utils.GenerateCAID(*user)
-	user.Points = 0
-
-	user.ReferralCode = utils.GetReferralCode(*user)
-
-	if !utils.IsSafe(user.Password) {
-		return c.Status(400).JSON(fiber.Map{
-			"error":   "Password is not safe!!",
-			"message": "Password must contain 8 characters, 1 uppercase & 1 lowercase letter, 1 number and 1 special character",
-		})
-	}
-
 	var existingUser models.User
-	filter := bson.D{{Key: "username", Value: user.Username}}
-	err = collection.FindOne(ctx, filter).Decode(&existingUser)
-	if err == nil {
+	if err = collection.FindOne(ctx, bson.D{{Key: "username", Value: username}}).Decode(&existingUser); err == nil {
 		return c.Status(400).JSON(fiber.Map{
 			"message": "Username already exists!!",
 		})
 	}
 
-	filter = bson.D{{Key: "phoneNumber", Value: user.PhoneNumber}}
-	err = collection.FindOne(ctx, filter).Decode(&existingUser)
-	if err == nil {
+	if err = collection.FindOne(ctx, bson.D{{Key: "email", Value: email}}).Decode(&existingUser); err == nil {
+		return c.Status(400).JSON(fiber.Map{
+			"message": "Email already exists!!",
+		})
+	}
+
+	if err = collection.FindOne(ctx, bson.D{{Key: "phoneNumber", Value: phone}}).Decode(&existingUser); err == nil {
 		return c.Status(400).JSON(fiber.Map{
 			"message": "Phone number already exists!!",
 		})
 	}
 
-	user.Password = utils.HashPassword(user.Password)
-	if r, err := collection.InsertOne(ctx, user); err != nil {
+	now := time.Now()
+	user := models.User{
+		Name:           name,
+		Username:       username,
+		Email:          email,
+		Password:       utils.HashPassword(req.Password),
+		PhoneNumber:    phone,
+		WhatsappNumber: whatsapp,
+		Institute:      institute,
+		Branch:         strings.TrimSpace(req.Branch),
+		Year:           parseFlexibleYear(req.Year),
+		City:           strings.TrimSpace(req.City),
+		Postal_address: postal,
+		Pin_code:       pin,
+		WhyChooseYou:   whyChooseYou,
+		WereCA:         wereCA,
+		Points:         0,
+		ReferralCount:  0,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+
+	user.CA_ID = utils.GenerateCAID(user)
+	user.ReferralCode = utils.GetReferralCode(user)
+
+	var referrerID primitive.ObjectID
+	if incomingReferral != "" {
+		var refFilter bson.D
+		if idx := strings.Index(incomingReferral, "_ca_"); idx != -1 {
+			caID := strings.TrimSpace(incomingReferral[idx+4:])
+			refFilter = bson.D{{Key: "ca_id", Value: caID}}
+		} else {
+			refFilter = bson.D{{Key: "referral_code", Value: incomingReferral}}
+		}
+
+		var referrer models.User
+		if err := collection.FindOne(ctx, refFilter).Decode(&referrer); err != nil {
+			return c.Status(400).JSON(fiber.Map{
+				"message": "Referral code not found",
+			})
+		}
+		referrerID = referrer.ID
+		user.IsReferred = true
+		user.ReferredBy = referrer.CA_ID
+	}
+
+	r, err := collection.InsertOne(ctx, user)
+	if err != nil {
 		return c.Status(500).JSON(fiber.Map{
 			"error":   err.Error(),
 			"message": "Failed to create user!!",
 		})
-	} else {
-		return c.Status(201).JSON(fiber.Map{
-			"id":      r.InsertedID,
-			"message": "User created successfully",
+	}
+
+	if oid, ok := r.InsertedID.(primitive.ObjectID); ok {
+		user.ID = oid
+	}
+
+	if !referrerID.IsZero() {
+		_, _ = collection.UpdateOne(
+			ctx,
+			bson.D{{Key: "_id", Value: referrerID}},
+			bson.D{{Key: "$inc", Value: bson.D{{Key: "referral_count", Value: 1}}}},
+		)
+	}
+
+	token, err := utils.SerialiseUser(user.Username)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"message": "Account created but failed to generate session token",
 		})
 	}
+
+	rank, tasksDone := services.GetUserRankAndTasks(ctx, db, user)
+	return c.Status(201).JSON(fiber.Map{
+		"id":      r.InsertedID,
+		"token":   token,
+		"user":    services.FormatUserPayload(user, rank, tasksDone),
+		"message": "User created successfully",
+	})
 }

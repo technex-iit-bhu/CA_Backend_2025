@@ -1,16 +1,18 @@
 package config
 
 import (
-	"log"
-	"github.com/joho/godotenv"
 	"os"
+	"sync"
+
+	"github.com/joho/godotenv"
 )
 
+var loadOnce sync.Once
+
 func Config(key string) string {
-	err := godotenv.Load(".env")
-	if err != nil {
-		log.Printf("Warning: Error loading .env file")
-	}
+	loadOnce.Do(func() {
+		_ = godotenv.Load(".env")
+	})
 	return os.Getenv(key)
 }
 

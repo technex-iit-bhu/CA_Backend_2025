@@ -3,62 +3,75 @@ package utils
 import (
 	"CA_Portal_backend/config"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
-var serialKey = []byte(config.Config("JWT_SECRET"))
-var recoveryKey = []byte(config.Config("RECOVERY_SECRET"))
+func getSerialKey() ([]byte, error) {
+	secret := config.Config("JWT_SECRET")
+	if secret == "" {
+		return nil, fmt.Errorf("JWT_SECRET is not configured")
+	}
+	return []byte(secret), nil
+}
+
+func getRecoveryKey() ([]byte, error) {
+	secret := config.Config("RECOVERY_SECRET")
+	if secret == "" {
+		return nil, fmt.Errorf("RECOVERY_SECRET is not configured")
+	}
+	return []byte(secret), nil
+}
 
 func SerialiseUser(username string) (string, error) {
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"username": username,
-		"exp":      time.Now().Add(24 * time.Hour).Unix(),
-	})
-	signedToken, err := token.SignedString(serialKey)
+	key, err := getSerialKey()
 	if err != nil {
 		return "", err
 	}
-	log.Printf("Serialising token: %+v\t", signedToken)
-	log.Println("Generated Token: \t", token)
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"username": username,
+		"exp":      time.Now().Add(7 * 24 * time.Hour).Unix(),
+	})
+	signedToken, err := token.SignedString(key)
+	if err != nil {
+		return "", err
+	}
 	return signedToken, nil
 }
 
 func DeserialiseUser(signedToken string) (string, error) {
+	key, err := getSerialKey()
+	if err != nil {
+		return "", err
+	}
 	token, err := jwt.Parse(signedToken, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
-		return serialKey, nil
+		return key, nil
 	})
 
 	if err != nil {
-		log.Printf("Error parsing token: %v\n", err)
 		return "", fmt.Errorf("error parsing token")
 	}
 
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok || !token.Valid {
-		log.Printf("Invalid token or claims: %+v\n", claims)
 		return "", fmt.Errorf("invalid token or claims")
 	}
 
 	exp, ok := claims["exp"].(float64)
 	if !ok {
-		log.Println("Expiration claim is missing or not a float64")
 		return "", fmt.Errorf("invalid token: expiration claim missing")
 	}
 
 	if time.Now().After(time.Unix(int64(exp), 0)) {
-		log.Println("Token expired")
 		return "", fmt.Errorf("token expired")
 	}
 
 	username, ok := claims["username"].(string)
-	if !ok {
-		log.Println("Username claim is missing or not a string")
+	if !ok || username == "" {
 		return "", fmt.Errorf("username claim is missing or not a string")
 	}
 
@@ -66,11 +79,15 @@ func DeserialiseUser(signedToken string) (string, error) {
 }
 
 func SerialiseRecovery(username string) (string, error) {
+	key, err := getRecoveryKey()
+	if err != nil {
+		return "", err
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"username":   username,
 		"expires_at": time.Now().Add(10 * time.Minute).Unix(),
 	})
-	signedToken, err := token.SignedString(recoveryKey)
+	signedToken, err := token.SignedString(key)
 	if err != nil {
 		return "", err
 	}
@@ -78,16 +95,34 @@ func SerialiseRecovery(username string) (string, error) {
 }
 
 func DeserialiseRecovery(signedToken string) (string, error) {
-	token, err := jwt.Parse(signedToken, func(token *jwt.Token) (interface{}, error) {
-		return []byte(recoveryKey), nil
-	})
-
+	key, err := getRecoveryKey()
 	if err != nil {
 		return "", err
 	}
-	claims, _ := token.Claims.(jwt.MapClaims)
-	if time.Now().After(time.Unix(int64(claims["expires_at"].(float64)), 0)) {
+	token, err := jwt.Parse(signedToken, func(token *jwt.Token) (interface{}, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+		}
+		return key, nil
+	})
+
+	if err != nil || token == nil || !token.Valid {
+		return "", fmt.Errorf("invalid recovery token")
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return "", fmt.Errorf("invalid recovery claims")
+	}
+	exp, ok := claims["expires_at"].(float64)
+	if !ok {
+		return "", fmt.Errorf("missing expiration claim")
+	}
+	if time.Now().After(time.Unix(int64(exp), 0)) {
 		return "", fmt.Errorf("expired")
 	}
-	return claims["username"].(string), nil
+	username, ok := claims["username"].(string)
+	if !ok || username == "" {
+		return "", fmt.Errorf("invalid username claim")
+	}
+	return username, nil
 }

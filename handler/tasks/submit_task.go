@@ -5,9 +5,8 @@ import (
 	"CA_Portal_backend/models"
 	"CA_Portal_backend/utils"
 	"context"
-	"log"
-	"time"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"go.mongodb.org/mongo-driver/bson"
@@ -15,11 +14,26 @@ import (
 )
 
 func SubmitTask(c *fiber.Ctx) error {
+	username, statusCode, err := utils.ExtractBearerUsername(c)
+	if err != nil {
+		return c.Status(statusCode).JSON(fiber.Map{"message": err.Error()})
+	}
+
 	taskSubmission := new(models.TaskSubmission)
 	if err := c.BodyParser(taskSubmission); err != nil {
 		return c.Status(400).JSON(fiber.Map{
 			"error":   err.Error(),
 			"message": "Failed to parse JSON Body",
+		})
+	}
+
+	taskSubmission.Task = strings.TrimSpace(taskSubmission.Task)
+	taskSubmission.DriveLink = strings.TrimSpace(taskSubmission.DriveLink)
+	taskSubmission.ImageUrl = strings.TrimSpace(taskSubmission.ImageUrl)
+
+	if taskSubmission.Task == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"message": "Task ID is required",
 		})
 	}
 
@@ -32,58 +46,38 @@ func SubmitTask(c *fiber.Ctx) error {
 	// Validate Drive link format
 	if !utils.IsValidDriveLink(taskSubmission.DriveLink) {
 		return c.Status(400).JSON(fiber.Map{
-			"message": "Invalid Drive link provided",
+			"message": "Use a Google Drive or Google Docs link for proof.",
 		})
 	}
 
-	// Extract token
-	tokenString := c.Get("Authorization")
-	if len(tokenString) < 8 || tokenString[:7] != "Bearer " {
-		return c.Status(400).JSON(fiber.Map{
-			"message": "Authorization header missing or improperly formatted",
-		})
-	}
-	token := tokenString[7:]
-	username, _ := utils.DeserialiseUser(token)
-	username = strings.ToLower(username)
-	log.Printf("Username (lowercase): %s", username)
-
-
-	// Fill in submission details - ENSURE BOTH User AND Username are set
+	now := time.Now()
 	taskSubmission.User = username
-	taskSubmission.Username = username  // IMPORTANT: Set this too!
-	taskSubmission.Timestamp = time.Now()
-	taskSubmission.UpdatedAt = time.Now()
+	taskSubmission.Username = username
+	taskSubmission.Timestamp = now
+	taskSubmission.UpdatedAt = now
 	taskSubmission.Verified = false
 	taskSubmission.AdminComment = ""
 	taskSubmission.Version = 1
 
-	// Connect to database
 	db, err := database.Connect()
 	if err != nil {
-		log.Fatal(err.Error())
 		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
 	collection := db.Collection("task_submissions")
 
-	// Check if user already submitted for this task
+	ctx := context.Background()
 	existingSubmission := new(models.TaskSubmission)
-	err = collection.FindOne(context.Background(), bson.M{
+	err = collection.FindOne(ctx, bson.M{
 		"user": username,
 		"task": taskSubmission.Task,
 	}).Decode(existingSubmission)
 
-	// If submission exists
 	if err == nil {
-		// Check if already verified
 		if existingSubmission.Verified {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 				"message": "This task has already been verified. No further submissions allowed.",
 			})
 		}
-
-		// Allow resubmission - update existing
-		log.Printf("Updating submission for user: %s, task: %s", username, taskSubmission.Task)
 
 		newVersion := existingSubmission.Version + 1
 		if newVersion < 1 {
@@ -91,33 +85,30 @@ func SubmitTask(c *fiber.Ctx) error {
 		}
 		update := bson.M{
 			"$set": bson.M{
-				"drive_link":       taskSubmission.DriveLink,
-				"username":         username, // IMPORTANT: Update username too
-				// "timestamp":        time.Now(),
-				"verified":         false,
-				"image_url":        taskSubmission.ImageUrl,
-				"updated_at":       time.Now(),
-				"version":	        newVersion,
-				// "last_reviewed_at": time.Time{},
+				"drive_link":    taskSubmission.DriveLink,
+				"username":      username,
+				"verified":      false,
+				"admin_comment": "",
+				"image_url":     taskSubmission.ImageUrl,
+				"updated_at":    now,
+				"version":       newVersion,
 			},
 			"$unset": bson.M{
-				"last_reviewed_at": "", // Clear this so admin gets notified
+				"last_reviewed_at": "",
 			},
 		}
 
 		result, err := collection.UpdateOne(
-			context.Background(),
+			ctx,
 			bson.M{"_id": existingSubmission.ID},
 			update,
 		)
-
 		if err != nil {
 			return c.Status(500).JSON(fiber.Map{
 				"error":   err.Error(),
 				"message": "Failed to update submission",
 			})
 		}
-
 		if result.MatchedCount == 0 {
 			return c.Status(404).JSON(fiber.Map{
 				"message": "Submission not found",
@@ -125,29 +116,37 @@ func SubmitTask(c *fiber.Ctx) error {
 		}
 
 		return c.Status(200).JSON(fiber.Map{
-			"id":      existingSubmission.ID,
-			"message": "Submission updated successfully",
-			"version": newVersion,
+			"id":         existingSubmission.ID,
+			"task":       taskSubmission.Task,
+			"drive_link": taskSubmission.DriveLink,
+			"image_url":  taskSubmission.ImageUrl,
+			"verified":   false,
+			"updated_at": now,
+			"message":    "Submission updated successfully",
+			"version":    newVersion,
 		})
 	} else if err != mongo.ErrNoDocuments {
 		return c.Status(500).JSON(fiber.Map{
 			"message": "Database error: " + err.Error(),
 		})
 	}
-		// No existing submission - create new
-		// log.Printf("Creating new submission for user: %s, task: %s", username, taskSubmission.Task)
 
-		res, err := collection.InsertOne(context.Background(), taskSubmission)
-		if err != nil {
-			return c.Status(500).JSON(fiber.Map{
-				"error":   err.Error(),
-				"message": "Failed to create task submission",
-			})
-		}
-
-		return c.Status(201).JSON(fiber.Map{
-			"id":      res.InsertedID,
-			"message": "Submitted successfully",
-			"version": taskSubmission.Version,
+	res, err := collection.InsertOne(ctx, taskSubmission)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error":   err.Error(),
+			"message": "Failed to create task submission",
 		})
+	}
+
+	return c.Status(201).JSON(fiber.Map{
+		"id":         res.InsertedID,
+		"task":       taskSubmission.Task,
+		"drive_link": taskSubmission.DriveLink,
+		"image_url":  taskSubmission.ImageUrl,
+		"verified":   false,
+		"updated_at": now,
+		"message":    "Submitted successfully",
+		"version":    taskSubmission.Version,
+	})
 }

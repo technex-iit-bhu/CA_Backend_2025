@@ -4,7 +4,6 @@ import (
 	"CA_Portal_backend/database"
 	"CA_Portal_backend/models"
 	"context"
-	"log"
 
 	"github.com/gofiber/fiber/v2"
 	"go.mongodb.org/mongo-driver/bson"
@@ -14,11 +13,13 @@ import (
 func GetTask(c *fiber.Ctx) error {
 	ctx := context.Background()
 	task_id := c.Params("task_id")
-	objectId, _ := primitive.ObjectIDFromHex(task_id)
+	objectId, err := primitive.ObjectIDFromHex(task_id)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"message": "Invalid task ID"})
+	}
 
 	db, err := database.Connect()
 	if err != nil {
-		log.Fatal(err.Error())
 		return c.Status(500).JSON(fiber.Map{
 			"error":   err.Error(),
 			"message": "Database connection error",

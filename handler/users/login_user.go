@@ -3,6 +3,7 @@ package user
 import (
 	"CA_Portal_backend/database"
 	"CA_Portal_backend/models"
+	"CA_Portal_backend/services"
 	"CA_Portal_backend/utils"
 	"context"
 	"strings"
@@ -17,40 +18,45 @@ func LoginUser(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
 
-	user := new(models.User)
-	if err := c.BodyParser(user); err != nil {
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := c.BodyParser(&body); err != nil {
 		return c.Status(400).JSON(fiber.Map{
 			"error":   err.Error(),
 			"message": "Failed to parse JSON Body",
 		})
 	}
-	user.Username = strings.TrimSpace(strings.ToLower(user.Username))
+	identifier := strings.TrimSpace(strings.ToLower(body.Username))
+	if identifier == "" || body.Password == "" {
+		return c.Status(400).JSON(fiber.Map{"message": "Username and password are required"})
+	}
 
+	ctx := context.Background()
 	var result models.User
-	err = db.Collection("users").FindOne(context.Background(), bson.D{{Key: "username", Value: user.Username}}).Decode(&result)
+	filter := bson.M{
+		"$or": []bson.M{
+			{"username": identifier},
+			{"email": identifier},
+		},
+	}
+	if err = db.Collection("users").FindOne(ctx, filter).Decode(&result); err != nil {
+		return c.Status(401).JSON(fiber.Map{"message": "Invalid username or password"})
+	}
+	if !utils.CheckPassword(body.Password, result.Password) {
+		return c.Status(401).JSON(fiber.Map{"message": "Invalid username or password"})
+	}
 
+	token, err := utils.SerialiseUser(result.Username)
 	if err != nil {
-		return c.Status(404).JSON(fiber.Map{"message": "invalid username"})
+		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
-	if !utils.CheckPassword(user.Password, result.Password) {
-		return c.Status(404).JSON(fiber.Map{"message": "invalid password"})
-	} else {
-		token, err := utils.SerialiseUser(result.Username)
-		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"message": err.Error()})
-		}
-		return c.Status(200).JSON(fiber.Map{
-			"token":   token,
-			"user": fiber.Map{
-				"id":       result.ID,
-				"username": result.Username,
-				"name":     result.Name,
-				"email":    result.Email,
-				"points":   result.Points,
-				"ca_id":    result.CA_ID,
-				// "rank":     result.Rank,
-			},
-			"message": "Login successful",
-		})
-	}
+
+	rank, tasksDone := services.GetUserRankAndTasks(ctx, db, result)
+	return c.Status(200).JSON(fiber.Map{
+		"token":   token,
+		"user":    services.FormatUserPayload(result, rank, tasksDone),
+		"message": "Login successful",
+	})
 }

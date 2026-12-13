@@ -45,24 +45,39 @@ func SetReferral(c *fiber.Ctx) error {
 	ca_id := code[index+4:]
 	filter := bson.D{{Key: "ca_id", Value: ca_id}}
 
+	username := strings.TrimSpace(strings.ToLower(body.Username))
+	currentUserFilter := bson.D{{Key: "username", Value: username}}
+	currentUser := new(models.User)
+	if err := db.Collection("users").FindOne(ctx, currentUserFilter).Decode(currentUser); err != nil {
+		return c.Status(404).JSON(fiber.Map{"message": "User not found"})
+	}
+	if currentUser.IsReferred {
+		return c.Status(400).JSON(fiber.Map{"message": "Referral has already been applied"})
+	}
+	if currentUser.CA_ID == ca_id {
+		return c.Status(400).JSON(fiber.Map{"message": "Cannot use your own referral code"})
+	}
+
 	update := bson.D{{Key: "$inc", Value: bson.D{{Key: "referral_count", Value: 1}}}}
 	user := new(models.User)
-	err = db.Collection("user").FindOneAndUpdate(
+	err = db.Collection("users").FindOneAndUpdate(
 		ctx,
 		filter,
 		update,
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
 	).Decode(user)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{
+		return c.Status(404).JSON(fiber.Map{
 			"error":   err.Error(),
-			"message": "Failed to update referral count",
+			"message": "Referrer not found",
 		})
 	}
 
-	currentUserFilter := bson.D{{Key: "username", Value: body.Username}}
-	updateReferred := bson.D{{Key: "$set", Value: bson.D{{Key: "is_referred", Value: true}}}}
-	_, err = db.Collection("user").UpdateOne(ctx, currentUserFilter, updateReferred)
+	updateReferred := bson.D{{Key: "$set", Value: bson.D{
+		{Key: "is_referred", Value: true},
+		{Key: "referred_by", Value: ca_id},
+	}}}
+	_, err = db.Collection("users").UpdateOne(ctx, currentUserFilter, updateReferred)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{
 			"error":   err.Error(),

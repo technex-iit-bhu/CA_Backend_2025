@@ -1,31 +1,46 @@
 package router
 
 import (
+	"CA_Portal_backend/config"
 	"CA_Portal_backend/handler"
 	task_handler "CA_Portal_backend/handler/tasks"
 	user_handler "CA_Portal_backend/handler/users"
-	"CA_Portal_backend/middleware"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 )
 
+func NewApp() *fiber.App {
+	app := fiber.New()
+	Route(app)
+	return app
+}
+
 func Route(app *fiber.App) {
+	allowOrigins := config.Config("CORS_ORIGINS")
+	if allowOrigins == "" {
+		allowOrigins = "*"
+	}
+
 	app.Use(cors.New(cors.Config{
-		AllowOrigins: "*",
-		AllowHeaders: "Origin, Content-Type, Accept",
-		AllowMethods: "GET, POST, PATCH, DELETE",
+		AllowOrigins: allowOrigins,
+		AllowHeaders: "Origin, Content-Type, Accept, Authorization",
+		AllowMethods: "GET, POST, PATCH, PUT, DELETE, OPTIONS",
 	}))
+
+	app.Get("/", handler.Hello)
+
 	api := app.Group("/api", logger.New())
 	api.Get("/", handler.Hello)
 	api.Get("/leaderboard", handler.GetLeaderboard)
+	api.Get("/leaderboard/me", handler.GetMyLeaderboardRank)
 
 	user := api.Group("/user")
-	user.Use("/user", middleware.Protected())
 	user.Get("/profile", user_handler.GetUserProfile)
 	user.Post("/register", user_handler.CreateUser)
 	user.Patch("/login", user_handler.LoginUser)
+	user.Post("/login", user_handler.LoginUser)
 	user.Patch("/setReferral", user_handler.SetReferral)
 	user.Patch("/update", user_handler.UpdateUserDetails)
 	user.Get("/count", user_handler.CountUsers)
@@ -46,5 +61,5 @@ func Route(app *fiber.App) {
 	submissions.Get("/get_user_submissions", task_handler.GetUserSubmissions)
 	submissions.Get("/verify/:submission_id", task_handler.VerifySubmission)
 	submissions.Get("/all", task_handler.GetAllSubmissions)
-	submissions.Post("/comment/:submission_id", task_handler.AddAdminComment) // NEW: Add this line
+	submissions.Post("/comment/:submission_id", task_handler.AddAdminComment)
 }

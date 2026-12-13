@@ -5,7 +5,7 @@ import (
 	"CA_Portal_backend/models"
 	"CA_Portal_backend/utils"
 	"context"
-	// "log"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"go.mongodb.org/mongo-driver/bson"
@@ -19,6 +19,10 @@ func RequestPasswordRecovery(c *fiber.Ctx) error {
 	var req request
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"message": "Invalid request format"})
+	}
+	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+	if req.Email == "" {
+		return c.Status(400).JSON(fiber.Map{"message": "Email is required"})
 	}
 
 	db, err := database.Connect()

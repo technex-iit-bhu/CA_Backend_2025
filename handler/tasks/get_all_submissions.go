@@ -4,7 +4,6 @@ import (
 	"CA_Portal_backend/database"
 	"CA_Portal_backend/models"
 	"context"
-	"log"
 
 	"github.com/gofiber/fiber/v2"
 	"go.mongodb.org/mongo-driver/bson"
@@ -15,14 +14,13 @@ func GetAllSubmissions(c *fiber.Ctx) error {
 	ctx := context.Background()
 	db, err := database.Connect()
 	if err != nil {
-		log.Fatal(err.Error())
 		return c.Status(500).JSON(fiber.Map{
 			"error":   err.Error(),
 			"message": "Database connection error",
 		})
 	}
 
-	var all_submissions []models.TaskSubmission
+	all_submissions := make([]models.TaskSubmission, 0)
 
 	cursor, err := db.Collection("task_submissions").Find(ctx, bson.D{}, options.Find())
 	if err != nil {

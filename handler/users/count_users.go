@@ -3,8 +3,8 @@ package user
 import (
 	"CA_Portal_backend/database"
 	"context"
+
 	"github.com/gofiber/fiber/v2"
-	"log"
 	"go.mongodb.org/mongo-driver/bson"
 )
 
@@ -12,7 +12,6 @@ func CountUsers(c *fiber.Ctx) error {
 	ctx := context.Background()
 	db, err := database.Connect()
 	if err != nil {
-		log.Fatal(err.Error())
 		return c.Status(500).JSON(fiber.Map{
 			"error":   err.Error(),
 			"message": "Database connection error",

@@ -2,10 +2,13 @@ package handler
 
 import (
 	"CA_Portal_backend/database"
+	"CA_Portal_backend/services"
+	"CA_Portal_backend/utils"
 	"context"
+	"strconv"
+	"strings"
+
 	"github.com/gofiber/fiber/v2"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 func GetLeaderboard(c *fiber.Ctx) error {
@@ -15,37 +18,58 @@ func GetLeaderboard(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
 
-	collection := db.Collection("users")
-
-	findOptions := options.Find()
-	findOptions.SetSort(bson.D{{Key: "points", Value: -1}})
-	findOptions.SetLimit(20)
-
-	cursor, err := collection.Find(ctx, bson.D{}, findOptions)
+	entries, err := services.BuildLeaderboard(ctx, db)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
-	defer cursor.Close(ctx)
 
-	var users []struct {
-		Name   string `bson:"name"`
-		CA_ID  string `bson:"ca_id"`
-		Points int    `bson:"points"`
+	search := strings.TrimSpace(strings.ToLower(c.Query("search", c.Query("q", ""))))
+	if search != "" {
+		filtered := make([]services.LeaderboardEntry, 0)
+		for _, entry := range entries {
+			if strings.Contains(strings.ToLower(entry.Name), search) ||
+				strings.Contains(strings.ToLower(entry.CAID), search) ||
+				strings.Contains(strings.ToLower(entry.College), search) {
+				filtered = append(filtered, entry)
+			}
+		}
+		entries = filtered
 	}
 
-	if err = cursor.All(ctx, &users); err != nil {
+	if limitStr := strings.TrimSpace(c.Query("limit")); limitStr != "" {
+		if limit, convErr := strconv.Atoi(limitStr); convErr == nil && limit > 0 && limit < len(entries) {
+			entries = entries[:limit]
+		}
+	}
+
+	return c.Status(200).JSON(entries)
+}
+
+func GetMyLeaderboardRank(c *fiber.Ctx) error {
+	ctx := context.Background()
+	username, statusCode, err := utils.ExtractBearerUsername(c)
+	if err != nil {
+		return c.Status(statusCode).JSON(fiber.Map{"message": err.Error()})
+	}
+
+	db, err := database.Connect()
+	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
 
-	var leaderboard []fiber.Map
-	for rank, user := range users {
-		leaderboard = append(leaderboard, fiber.Map{
-			"name":   user.Name,
-			"ca_id":  user.CA_ID,
-			"points": user.Points,
-			"rank":   rank + 1,
-		})
+	entries, err := services.BuildLeaderboard(ctx, db)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"message": err.Error()})
 	}
 
-	return c.Status(200).JSON(leaderboard)
+	for _, entry := range entries {
+		if entry.Username == username {
+			return c.Status(200).JSON(fiber.Map{
+				"entry": entry,
+				"total": len(entries),
+			})
+		}
+	}
+
+	return c.Status(404).JSON(fiber.Map{"message": "User not found on leaderboard"})
 }
